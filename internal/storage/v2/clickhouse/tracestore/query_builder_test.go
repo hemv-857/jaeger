@@ -63,6 +63,77 @@ func TestBuildFindTraceIDsQuery_AttributeMetadataError(t *testing.T) {
 	require.ErrorContains(t, err, "failed to get attribute metadata")
 }
 
+func TestBuildFindTraceIDsQuery_TimeRangePrecision(t *testing.T) {
+	// The window sits inside one second, so a bound truncated to seconds would match nothing.
+	from := time.Date(2026, 10, 25, 12, 0, 0, 100_000_000, time.UTC)
+	to := time.Date(2026, 10, 25, 12, 0, 0, 600_000_000, time.UTC)
+
+	tests := []struct {
+		name        string
+		params      tracestore.TraceQueryParams
+		expectedSQL string
+		expectedArg []any
+	}{
+		{
+			name: "sub-second window binds both bounds as nanoseconds",
+			params: tracestore.TraceQueryParams{
+				Attributes:   pcommon.NewMap(),
+				SearchDepth:  5,
+				StartTimeMin: from,
+				StartTimeMax: to,
+			},
+			expectedSQL: sql.SearchTraceIDsBase +
+				"\n\tAND s.start_time >= fromUnixTimestamp64Nano(?)" +
+				"\n\tAND s.start_time <= fromUnixTimestamp64Nano(?)" +
+				"\nLIMIT ?",
+			expectedArg: []any{from.UnixNano(), to.UnixNano(), uint32(5)},
+		},
+		{
+			name: "only the lower bound",
+			params: tracestore.TraceQueryParams{
+				Attributes:   pcommon.NewMap(),
+				SearchDepth:  5,
+				StartTimeMin: from,
+			},
+			expectedSQL: sql.SearchTraceIDsBase +
+				"\n\tAND s.start_time >= fromUnixTimestamp64Nano(?)" +
+				"\nLIMIT ?",
+			expectedArg: []any{from.UnixNano(), uint32(5)},
+		},
+		{
+			name: "only the upper bound",
+			params: tracestore.TraceQueryParams{
+				Attributes:   pcommon.NewMap(),
+				SearchDepth:  5,
+				StartTimeMax: to,
+			},
+			expectedSQL: sql.SearchTraceIDsBase +
+				"\n\tAND s.start_time <= fromUnixTimestamp64Nano(?)" +
+				"\nLIMIT ?",
+			expectedArg: []any{to.UnixNano(), uint32(5)},
+		},
+		{
+			name: "without a time range",
+			params: tracestore.TraceQueryParams{
+				Attributes:  pcommon.NewMap(),
+				SearchDepth: 5,
+			},
+			expectedSQL: sql.SearchTraceIDsBase + "\nLIMIT ?",
+			expectedArg: []any{uint32(5)},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			query, args, err := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig).
+				buildFindTraceIDsQuery(t.Context(), tt.params)
+			require.NoError(t, err)
+			require.Equal(t, tt.expectedSQL, query)
+			require.Equal(t, tt.expectedArg, args)
+		})
+	}
+}
+
 func TestBuildStringAttributeCondition_Fallbacks(t *testing.T) {
 	cases := []struct {
 		name      string

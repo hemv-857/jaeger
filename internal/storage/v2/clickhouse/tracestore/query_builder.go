@@ -143,19 +143,9 @@ func (r *Reader) buildFindTraceIDsQuery(
 	inner.WriteString(sql.SearchTraceIDsBase)
 	args := []any{}
 
-	// The time range bounds either shape, so it is appended after the predicates each shape
-	// carries rather than repeated in both branches.
-	appendTimeRange := func() {
-		if !query.StartTimeMin.IsZero() {
-			inner.appendAnd("s.start_time >= ?")
-			args = append(args, query.StartTimeMin)
-		}
-		if !query.StartTimeMax.IsZero() {
-			inner.appendAnd("s.start_time <= ?")
-			args = append(args, query.StartTimeMax)
-		}
-	}
-
+	// The time range bounds either shape, so it is appended inside each branch after the
+	// predicates that branch carries. The shared helper binds the bounds as Unix nanoseconds,
+	// because clickhouse-go truncates a bare time.Time argument to seconds.
 	if query.Filter != nil {
 		// The query service refuses a query that carries both a filter and the legacy
 		// scalar fields (EnsureFilterStandsAlone), so the two shapes are alternatives here
@@ -168,7 +158,7 @@ func (r *Reader) buildFindTraceIDsQuery(
 		if args, err = r.appendFilter(ctx, inner, args, query.Filter); err != nil {
 			return "", nil, err
 		}
-		appendTimeRange()
+		args = inner.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
 	} else {
 		if query.ServiceName != "" {
 			inner.appendAnd("s.service_name = ?")
@@ -186,7 +176,7 @@ func (r *Reader) buildFindTraceIDsQuery(
 			inner.appendAnd("s.duration <= ?")
 			args = append(args, query.DurationMax.Nanoseconds())
 		}
-		appendTimeRange()
+		args = inner.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
 
 		attributeMetadata, err := r.getAttributeMetadata(ctx, query.Attributes)
 		if err != nil {
